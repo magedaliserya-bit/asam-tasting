@@ -22,7 +22,7 @@ body{background:var(--bg);font-family:"Noto Naskh Arabic",system-ui,sans-serif;c
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .top{background:var(--ol);color:var(--cr);padding:calc(env(safe-area-inset-top) + 14px) 20px 16px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:5}
 .top img{height:34px;display:block}.top .t{font-size:15px;opacity:.85}
-.sync{font-size:12px;opacity:.8;margin-top:2px;text-align:left}
+.sync{font-size:12px;opacity:.8;margin-top:2px;text-align:left;cursor:pointer}
 main{padding-bottom:calc(env(safe-area-inset-bottom) + 96px)}
 .today{margin:14px 16px 6px;background:#fff;border:1px solid var(--line);border-radius:16px;display:flex}
 .today div{flex:1;text-align:center;padding:12px 4px}
@@ -196,7 +196,7 @@ function renderLog(){
     l.appendChild(it);
   });
 }
-function renderAll(){ renderStats(); renderLog(); $('sync').textContent = queue.length ? queue.length + ' قيد الإرسال' : ''; }
+function renderAll(){ renderStats(); renderLog(); $('sync').textContent = queue.length ? queue.length + ' قيد الإرسال' + (lastErr ? ' · ' + lastErr + ' · اضغط للمحاولة' : '') : ''; }
 
 function show(view){
   $('vNew').hidden = view !== 'new'; $('vLog').hidden = view !== 'log';
@@ -257,19 +257,46 @@ $('undo').onclick = () => {
 
 // ---------- الاتصال بالشيت ----------
 let flushing = false;
+let lastErr = '';
+async function hasRow(id){
+  const r = await fetch(API + '?pin=' + encodeURIComponent(pin) + '&t=' + Date.now());
+  const j = await r.json();
+  if(!j.ok) return j;
+  return (j.rows || []).some(x => x.id === id) ? {ok:true} : null;
+}
+async function postItem(q){
+  const body = JSON.stringify(Object.assign({pin}, q));
+  try{
+    const res = await fetch(API, {method:'POST', body});
+    const txt = await res.text();
+    try{ return JSON.parse(txt); }catch(e){ lastErr = 'رد غير متوقع من الجدول (' + res.status + ')'; }
+  }catch(e){ lastErr = 'تعذّر الاتصال بالجدول'; }
+  // محاولة بديلة: نتأكد إنه ما اتسجلش، وبعدين نبعته بطريقة تانية ونتأكد إنه وصل
+  try{
+    if(q.action === 'add'){ const h = await hasRow(q.id); if(h) return h; }
+    await fetch(API, {method:'POST', mode:'no-cors', body});
+    if(q.action === 'delete') return {ok:true};
+    const h2 = await hasRow(q.id); if(h2) return h2;
+  }catch(e){ if(!lastErr) lastErr = 'تعذّر الاتصال بالجدول'; }
+  return null;
+}
 async function flush(){
   if(flushing || !queue.length || !API.startsWith('https://')) return;
-  flushing = true;
-  try{
-    while(queue.length){
-      const q = queue[0];
-      const res = await fetch(API, {method:'POST', body:JSON.stringify(Object.assign({pin}, q))});
-      const j = await res.json();
-      if(!j.ok){ if(j.error === 'pin'){ askPin('تم تغيير الرقم السري، أدخله مرة أخرى'); } break; }
-      queue.shift(); store.set('queue', queue);
-      if(q.action === 'add') rows.push(q); else rows = rows.filter(r => r.id !== q.id);
+  flushing = true; lastErr = '';
+  while(queue.length){
+    const q = queue[0];
+    const j = await postItem(q);
+    if(!j) break;
+    if(!j.ok){
+      if(j.error === 'pin'){ askPin('تم تغيير الرقم السري، أدخله مرة أخرى'); break; }
+      // تسجيل الجدول رفضه: نحفظه على جنب بدل ما يوقف الباقي
+      const failed = store.get('failed', []); failed.push(Object.assign({err:j.error}, q)); store.set('failed', failed);
+      queue.shift(); store.set('queue', queue); continue;
     }
-  }catch(e){ /* مفيش نت: هيتبعت بعدين */ }
+    lastErr = '';
+    queue.shift(); store.set('queue', queue);
+    if(q.action === 'add'){ if(q.date === todayKey()) rows.push(q); } else rows = rows.filter(r => r.id !== q.id);
+  }
   flushing = false; renderAll();
 }
 async function refresh(){
@@ -294,6 +321,7 @@ $('pinGo').onclick = async () => {
   }catch(e){ $('pinErr').textContent = 'تأكد من الاتصال بالإنترنت وحاول مرة أخرى'; }
 };
 
+$('sync').onclick = () => { if(queue.length){ alertMsg('جاري الإرسال...'); flush(); } };
 window.addEventListener('online', flush);
 document.addEventListener('visibilitychange', () => { if(!document.hidden){ flush(); refresh(); } });
 setInterval(flush, 30000);
